@@ -1,0 +1,88 @@
+name: Build StaRean APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths-ignore: ['**.md']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # 1) Find the .zip in the repo root and unzip it (you upload the zip itself)
+      - name: Unzip the app
+        run: |
+          ZIP=$(ls *.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP" ]; then echo "ERROR: no .zip file found in the repo root"; exit 1; fi
+          echo "Using $ZIP"
+          mkdir -p _unzipped
+          unzip -q -o "$ZIP" -d _unzipped
+          APP=$(find _unzipped -name App.tsx -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$APP" ]; then echo "ERROR: App.tsx not found inside the zip"; exit 1; fi
+          echo "SRC=$(cd "$(dirname "$APP")" && pwd)" >> "$GITHUB_ENV"
+
+      # 2) Make a fresh React Native project (this creates the android folder)
+      - name: Create React Native project
+        run: |
+          mkdir -p _build && cd _build
+          npx --yes @react-native-community/cli@13.6.9 init StaRean --version 0.74.5 --package-name com.starean.app --pm npm --skip-install --skip-git-init
+          echo "APP_DIR=$PWD/StaRean" >> "$GITHUB_ENV"
+
+      # 3) Copy our app in and install its libraries
+      - name: Copy app and install libraries
+        run: |
+          cd "$APP_DIR"
+          cp "$SRC/App.tsx" "$SRC/index.js" "$SRC/babel.config.js" "$SRC/app.json" .
+          rm -rf src assets
+          cp -r "$SRC/src" "$SRC/assets" .
+          npm install --legacy-peer-deps
+          DEPS=$(node -e "const p=require('$SRC/package.json');console.log(Object.entries(p.dependencies).filter(([k])=>!['react','react-native'].includes(k)).map(([k,v])=>k+'@'+v).join(' '))")
+          echo "Installing: $DEPS"
+          npm install --legacy-peer-deps $DEPS
+          # old libraries still say jcenter(); use mavenCentral instead
+          grep -rl "jcenter()" node_modules/*/android/build.gradle node_modules/@*/*/android/build.gradle 2>/dev/null | xargs -r sed -i 's/jcenter()/mavenCentral()/g'
+
+      # 4) Android settings: mic permission, no internet, icon font, audio files
+      - name: Patch Android project
+        run: |
+          cd "$APP_DIR/android"
+          M=app/src/main/AndroidManifest.xml
+          sed -i '/android.permission.INTERNET/d' $M
+          sed -i 's#<application#<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>\n    <application#' $M
+          echo 'apply from: file("../../node_modules/react-native-vector-icons/fonts.gradle")' >> app/build.gradle
+          RAW=app/src/main/res/raw
+          mkdir -p $RAW
+          for i in $(seq 1 120); do cp ../assets/audio/silent.mp3 $RAW/w_$i.mp3; done
+          cp ../assets/audio/success.wav $RAW/success.wav
+          # real audio (named w_<id>.mp3) replaces the silent placeholder
+          for f in ../assets/audio/w_*.mp3; do [ -e "$f" ] && cp "$f" $RAW/; done
+          echo "--- manifest ---"; cat $M
+
+      # 5) Build the APK (arm only = smaller and faster)
+      - name: Build APK
+        run: |
+          cd "$APP_DIR/android"
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+
+      - name: Rename APK
+        run: cp "$APP_DIR/android/app/build/outputs/apk/release/app-release.apk" "$GITHUB_WORKSPACE/StaRean.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StaRean-APK
+          path: StaRean.apk
+          
