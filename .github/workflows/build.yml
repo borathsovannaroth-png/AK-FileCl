@@ -71,6 +71,27 @@ jobs:
           for f in ../assets/audio/w_*.mp3; do [ -e "$f" ] && cp "$f" $RAW/; done
           echo "--- manifest ---"; cat $M
 
+      # 4b) Maven Central blocks GitHub servers (429), so use Google's mirror first
+      - name: Use Google mirror for Maven Central
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'EOF'
+          def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def addFirstMirror = { repos ->
+            def r = repos.maven { url = MIRROR }
+            repos.remove(r)
+            repos.add(0, r)
+          }
+          beforeSettings { settings ->
+            addFirstMirror(settings.pluginManagement.repositories)
+          }
+          allprojects {
+            addFirstMirror(buildscript.repositories)
+            addFirstMirror(repositories)
+          }
+          EOF
+          cat ~/.gradle/init.d/mirror.gradle
+
       # 5) Build the APK (arm only = smaller and faster)
       - name: Build APK
         run: |
@@ -94,4 +115,3 @@ jobs:
         with:
           name: StaRean-APK
           path: StaRean.apk
-          
