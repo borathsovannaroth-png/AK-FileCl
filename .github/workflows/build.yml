@@ -76,7 +76,16 @@ jobs:
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+          # Maven sometimes answers "429 too many requests" - wait and try again
+          for i in 1 2 3 4 5; do
+            echo "=== Build attempt $i ==="
+            if ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=armeabi-v7a,arm64-v8a; then
+              exit 0
+            fi
+            echo "Build failed, waiting 60s before retry..."
+            sleep 60
+          done
+          echo "Build failed 5 times"; exit 1
 
       - name: Rename APK
         run: cp "$APP_DIR/android/app/build/outputs/apk/release/app-release.apk" "$GITHUB_WORKSPACE/StaRean.apk"
